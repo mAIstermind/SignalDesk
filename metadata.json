@@ -1,0 +1,6 @@
+{
+  "name": "SignalDesk",
+  "description": "B2B lead intelligence marketplace and dual-mode AI proposal generator for SEO, AEO/GEO, web design, and AI automation agencies.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

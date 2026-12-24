@@ -147,9 +147,49 @@ export interface UserProfile {
   stripe_customer_id: string;
   saved_leads_count: number;
   saved_leads_limit: number;
+  /** When true, Stripe webhooks must not reset saved_leads_limit to the tier default. */
+  saved_leads_limit_override: boolean;
+  feature_bid_vault: boolean;
+  feature_pdf_exports: boolean;
+  feature_outreach_scripts: boolean;
   bid_vault: BidVault;
   is_admin?: boolean;
+  is_super_admin?: boolean;
   created_at: string;
+}
+
+/** Server-readable SuperAdmin account projection. Never includes BYOK keys or raw push subscriptions. */
+export interface SuperAdminAccount {
+  id: string;
+  email: string;
+  name: string;
+  agency_name: string;
+  tier: UserTier;
+  plan_tier: string;
+  proposals_remaining: number;
+  lead_pack_credits: number;
+  lead_pack_lots_purchased: number;
+  saved_leads_count: number;
+  saved_leads_limit: number;
+  saved_leads_limit_override: boolean;
+  feature_bid_vault: boolean;
+  feature_pdf_exports: boolean;
+  feature_outreach_scripts: boolean;
+  /** Internal note only. Not a Stripe price change. */
+  pricing_notes_override: string;
+  is_super_admin: boolean;
+  created_at: string;
+}
+
+export interface SuperAdminAccountDetail extends SuperAdminAccount {
+  audit_log: AdminAuditEntry[];
+}
+
+export interface AdminAuditEntry {
+  at: string;
+  actor_email: string;
+  action: string;
+  detail: string;
 }
 
 export interface TimelineMilestone {

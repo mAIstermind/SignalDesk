@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
+  AdminAuditEntry,
   BidVault,
   DailyReport,
   Lead,
@@ -11,6 +12,8 @@ import type {
   SavedLead,
   ServiceTag,
   SourceType,
+  SuperAdminAccount,
+  SuperAdminAccountDetail,
   UserProfile,
 } from '../src/lib/types';
 import { emptyBidVault, savedLeadsLimitForTier } from '../src/lib/types';
@@ -24,6 +27,9 @@ interface ServerUserRecord extends UserProfile {
   plan_tier?: 'Solo' | 'Agency' | '';
   solo_pdf_used_month?: number;
   quota_period_ym?: string;
+  /** Internal-only notes and audit trail; never returned to ordinary client responses. */
+  pricing_notes_override?: string;
+  admin_audit_json?: string;
 }
 
 interface LocalDatabase {
@@ -35,7 +41,10 @@ interface LocalDatabase {
   adminCredentialHash?: string;
 }
 
-const DATA_FILE = path.resolve(process.cwd(), '.signaldesk-data.json');
+const DATA_FILE = path.resolve(
+  process.cwd(),
+  process.env.SIGNALDESK_DATA_FILE?.trim() || '.signaldesk-data.json'
+);
 
 interface TeableConfig {
   baseUrl: string;
@@ -224,8 +233,41 @@ export function computeLeadFingerprint(input: {
   return crypto.createHash('sha256').update(basis).digest('hex').slice(0, 24);
 }
 
+/** Feature flags default ON so pre-existing accounts keep their capabilities. */
+function featureEnabled(value: boolean | undefined): boolean {
+  return value !== false;
+}
+
+function parseAuditLog(raw: string | undefined): AdminAuditEntry[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((entry) => {
+        const e = entry as Partial<AdminAuditEntry>;
+        return {
+          at: typeof e.at === 'string' ? e.at : '',
+          actor_email: typeof e.actor_email === 'string' ? e.actor_email : '',
+          action: typeof e.action === 'string' ? e.action : '',
+          detail: typeof e.detail === 'string' ? e.detail : '',
+        };
+      })
+      .filter((entry) => Boolean(entry.action));
+  } catch {
+    return [];
+  }
+}
+
 function toClientUser(rec: ServerUserRecord): UserProfile {
-  const { byok_gemini_key, push_subscription_json: _sub, last_quota_reset_event: _evt, ...safe } = rec;
+  const {
+    byok_gemini_key,
+    push_subscription_json: _sub,
+    last_quota_reset_event: _evt,
+    pricing_notes_override: _notes,
+    admin_audit_json: _audit,
+    ...safe
+  } = rec;
   return {
     ...safe,
     target_niches: safe.target_niches || '',
@@ -234,6 +276,10 @@ function toClientUser(rec: ServerUserRecord): UserProfile {
     lead_pack_lots_purchased: Number(safe.lead_pack_lots_purchased) || 0,
     saved_leads_count: Number(safe.saved_leads_count) || 0,
     saved_leads_limit: Number(safe.saved_leads_limit) || savedLeadsLimitForTier(safe.tier),
+    saved_leads_limit_override: Boolean(safe.saved_leads_limit_override),
+    feature_bid_vault: featureEnabled(safe.feature_bid_vault),
+    feature_pdf_exports: featureEnabled(safe.feature_pdf_exports),
+    feature_outreach_scripts: featureEnabled(safe.feature_outreach_scripts),
     bid_vault: safe.bid_vault || emptyBidVault(),
     push_enabled: Boolean(safe.push_enabled),
     has_custom_key: Boolean(byok_gemini_key && byok_gemini_key.trim().length > 0),
@@ -953,6 +999,12 @@ function mapTeableRecordToServerUser(record: {
     lead_pack_lots_purchased: Number(f.lead_pack_lots_purchased) || 0,
     saved_leads_count: Number(f.saved_leads_count) || 0,
     saved_leads_limit: Number(f.saved_leads_limit) || savedLeadsLimitForTier(tier),
+    saved_leads_limit_override: Boolean(f.saved_leads_limit_override),
+    feature_bid_vault: featureEnabled(f.feature_bid_vault as boolean | undefined),
+    feature_pdf_exports: featureEnabled(f.feature_pdf_exports as boolean | undefined),
+    feature_outreach_scripts: featureEnabled(f.feature_outreach_scripts as boolean | undefined),
+    pricing_notes_override: typeof f.pricing_notes_override === 'string' ? f.pricing_notes_override : '',
+    admin_audit_json: typeof f.admin_audit_json === 'string' ? f.admin_audit_json : '',
     bid_vault: parseBidVault(f),
     has_custom_key: byok.length > 0,
     byok_gemini_key: byok,
@@ -994,6 +1046,7 @@ export interface BillingUserState {
   lead_pack_lots_purchased: number;
   stripe_customer_id: string;
   saved_leads_limit: number;
+  saved_leads_limit_override: boolean;
   plan_tier?: 'Solo' | 'Agency' | '';
   solo_pdf_used_month?: number;
   quota_period_ym?: string;
@@ -1012,6 +1065,7 @@ export async function getBillingUserState(id: string): Promise<BillingUserState 
     lead_pack_lots_purchased: rec.lead_pack_lots_purchased,
     stripe_customer_id: rec.stripe_customer_id,
     saved_leads_limit: rec.saved_leads_limit,
+    saved_leads_limit_override: Boolean(rec.saved_leads_limit_override),
     plan_tier: rec.plan_tier,
     solo_pdf_used_month: rec.solo_pdf_used_month,
     quota_period_ym: rec.quota_period_ym,
@@ -1122,6 +1176,12 @@ export async function upsertUserByEmail(
     lead_pack_lots_purchased: defaults?.lead_pack_lots_purchased ?? 0,
     saved_leads_count: defaults?.saved_leads_count ?? 0,
     saved_leads_limit: defaults?.saved_leads_limit ?? savedLeadsLimitForTier(defaults?.tier || 'Free'),
+    saved_leads_limit_override: Boolean(defaults?.saved_leads_limit_override),
+    feature_bid_vault: featureEnabled(defaults?.feature_bid_vault),
+    feature_pdf_exports: featureEnabled(defaults?.feature_pdf_exports),
+    feature_outreach_scripts: featureEnabled(defaults?.feature_outreach_scripts),
+    pricing_notes_override: '',
+    admin_audit_json: '[]',
     bid_vault: defaults?.bid_vault || emptyBidVault(),
     has_custom_key: false,
     plan_tier: defaults?.tier === 'Solo' || defaults?.tier === 'Agency' ? defaults.tier : '',
@@ -1158,6 +1218,12 @@ export async function upsertUserByEmail(
               lead_pack_lots_purchased: base.lead_pack_lots_purchased,
               saved_leads_count: base.saved_leads_count,
               saved_leads_limit: base.saved_leads_limit,
+              saved_leads_limit_override: Boolean(base.saved_leads_limit_override),
+              feature_bid_vault: featureEnabled(base.feature_bid_vault),
+              feature_pdf_exports: featureEnabled(base.feature_pdf_exports),
+              feature_outreach_scripts: featureEnabled(base.feature_outreach_scripts),
+              pricing_notes_override: base.pricing_notes_override || '',
+              admin_audit_json: base.admin_audit_json || '[]',
               ...bidVaultToFields(base.bid_vault),
               push_enabled: base.push_enabled,
               stripe_customer_id: base.stripe_customer_id,
@@ -1218,6 +1284,12 @@ export async function updateUser(
             lead_pack_lots_purchased: merged.lead_pack_lots_purchased || 0,
             saved_leads_count: merged.saved_leads_count || 0,
             saved_leads_limit: merged.saved_leads_limit || savedLeadsLimitForTier(merged.tier),
+            saved_leads_limit_override: Boolean(merged.saved_leads_limit_override),
+            feature_bid_vault: featureEnabled(merged.feature_bid_vault),
+            feature_pdf_exports: featureEnabled(merged.feature_pdf_exports),
+            feature_outreach_scripts: featureEnabled(merged.feature_outreach_scripts),
+            pricing_notes_override: merged.pricing_notes_override || '',
+            admin_audit_json: merged.admin_audit_json || '[]',
             ...bidVaultToFields(merged.bid_vault),
             push_enabled: merged.push_enabled,
             push_subscription_json: merged.push_subscription_json || '',
@@ -1236,6 +1308,146 @@ export async function updateUser(
   db.users[idx] = { ...db.users[idx], ...patch };
   writeLocalDb(db);
   return toClientUser(db.users[idx]);
+}
+
+// ============================================================================
+// SUPERADMIN ACCOUNT MANAGEMENT (role-gated at the route layer)
+// ============================================================================
+
+export interface SuperAdminAccountPatch {
+  saved_leads_limit?: number;
+  saved_leads_limit_override?: boolean;
+  feature_bid_vault?: boolean;
+  feature_pdf_exports?: boolean;
+  feature_outreach_scripts?: boolean;
+  lead_pack_credits_delta?: number;
+  pricing_notes_override?: string;
+}
+
+function toSuperAdminAccount(rec: ServerUserRecord): SuperAdminAccount {
+  return {
+    id: rec.id,
+    email: rec.email,
+    name: rec.name,
+    agency_name: rec.agency_name,
+    tier: rec.tier,
+    plan_tier: rec.plan_tier || '',
+    proposals_remaining: Number(rec.proposals_remaining) || 0,
+    lead_pack_credits: Number(rec.lead_pack_credits) || 0,
+    lead_pack_lots_purchased: Number(rec.lead_pack_lots_purchased) || 0,
+    saved_leads_count: Number(rec.saved_leads_count) || 0,
+    saved_leads_limit: Number(rec.saved_leads_limit) || savedLeadsLimitForTier(rec.tier),
+    saved_leads_limit_override: Boolean(rec.saved_leads_limit_override),
+    feature_bid_vault: featureEnabled(rec.feature_bid_vault),
+    feature_pdf_exports: featureEnabled(rec.feature_pdf_exports),
+    feature_outreach_scripts: featureEnabled(rec.feature_outreach_scripts),
+    pricing_notes_override: rec.pricing_notes_override || '',
+    is_super_admin: false,
+    created_at: rec.created_at,
+  };
+}
+
+async function listAllServerUsers(): Promise<ServerUserRecord[]> {
+  const cfg = getTeableConfig();
+  if (cfg) {
+    const records = await listAllTeableRecords(cfg, cfg.usersTableId, { take: 200 });
+    return records.map(mapTeableRecordToServerUser);
+  }
+  const db = readLocalDb();
+  return db.users;
+}
+
+export async function listAccountsForSuperAdmin(opts: {
+  q?: string;
+  page?: number;
+  limit?: number;
+}): Promise<{ items: SuperAdminAccount[]; total: number; page: number; limit: number }> {
+  const q = (opts.q || '').trim().toLowerCase();
+  const page = Math.max(1, Math.floor(opts.page || 1));
+  const limit = Math.max(1, Math.min(100, Math.floor(opts.limit || 25)));
+  const all = await listAllServerUsers();
+  const filtered = q
+    ? all.filter((u) =>
+        [u.email, u.name, u.agency_name, u.tier]
+          .map((v) => String(v || '').toLowerCase())
+          .some((v) => v.includes(q))
+      )
+    : all;
+  filtered.sort((a, b) => b.created_at.localeCompare(a.created_at));
+  const start = (page - 1) * limit;
+  return {
+    items: filtered.slice(start, start + limit).map(toSuperAdminAccount),
+    total: filtered.length,
+    page,
+    limit,
+  };
+}
+
+export async function getAccountDetailForSuperAdmin(id: string): Promise<SuperAdminAccountDetail | null> {
+  const rec = await findServerUserById(id);
+  if (!rec) return null;
+  return {
+    ...toSuperAdminAccount(rec),
+    audit_log: parseAuditLog(rec.admin_audit_json),
+  };
+}
+
+export async function updateAccountForSuperAdmin(
+  id: string,
+  patch: SuperAdminAccountPatch,
+  actorEmail: string
+): Promise<SuperAdminAccountDetail | null> {
+  const rec = await findServerUserById(id);
+  if (!rec) return null;
+  const now = new Date().toISOString();
+  const entries: AdminAuditEntry[] = [];
+  const changes: string[] = [];
+  const fields: Partial<ServerUserRecord> = {};
+
+  if (typeof patch.saved_leads_limit === 'number') {
+    const next = Math.max(1, Math.min(1_000_000, Math.floor(patch.saved_leads_limit)));
+    fields.saved_leads_limit = next;
+    changes.push(`saved_leads_limit: ${rec.saved_leads_limit} -> ${next}`);
+  }
+  if (typeof patch.saved_leads_limit_override === 'boolean') {
+    fields.saved_leads_limit_override = patch.saved_leads_limit_override;
+    changes.push(`saved_leads_limit_override: ${Boolean(rec.saved_leads_limit_override)} -> ${patch.saved_leads_limit_override}`);
+  }
+  const flagKeys = ['feature_bid_vault', 'feature_pdf_exports', 'feature_outreach_scripts'] as const;
+  for (const key of flagKeys) {
+    const value = patch[key];
+    if (typeof value === 'boolean') {
+      fields[key] = value;
+      changes.push(`${key}: ${featureEnabled(rec[key])} -> ${value}`);
+    }
+  }
+  if (typeof patch.pricing_notes_override === 'string') {
+    const note = patch.pricing_notes_override.trim().slice(0, 1000);
+    fields.pricing_notes_override = note;
+    changes.push(`pricing_notes_override updated (${note.length} chars; note only, no Stripe price change)`);
+  }
+  if (typeof patch.lead_pack_credits_delta === 'number') {
+    const delta = Math.floor(patch.lead_pack_credits_delta);
+    const current = Number(rec.lead_pack_credits) || 0;
+    const next = Math.max(0, current + delta);
+    fields.lead_pack_credits = next;
+    entries.push({
+      at: now,
+      actor_email: actorEmail,
+      action: 'lead_pack_credit_adjust',
+      detail: `lead_pack_credits ${current} -> ${next} (delta ${delta >= 0 ? '+' : ''}${delta})`,
+    });
+  }
+  if (changes.length > 0) {
+    entries.push({ at: now, actor_email: actorEmail, action: 'account_settings', detail: changes.join('; ') });
+  }
+  if (entries.length === 0) return getAccountDetailForSuperAdmin(id);
+
+  const existingAudit = parseAuditLog(rec.admin_audit_json);
+  fields.admin_audit_json = JSON.stringify([...existingAudit, ...entries].slice(-100));
+  const updated = await updateUser(id, fields);
+  if (!updated) return null;
+  return getAccountDetailForSuperAdmin(id);
 }
 
 // ============================================================================

@@ -7,16 +7,16 @@ interface NavbarProps {
   navigate: (to: string) => void;
   user: UserProfile | null;
   isAdmin: boolean;
+  isSuperAdmin: boolean;
   onOpenAuth: () => void;
   onSignOut: () => void;
 }
 
-const NAV_ITEMS = [
+const BASE_navItems = [
   { label: 'Overview', path: '/' },
   { label: 'Daily Hub', path: '/daily-hub' },
   { label: 'Marketplace', path: '/leads' },
   { label: 'Proposals', path: '/proposals' },
-  { label: 'Admin', path: '/admin' },
 ];
 
 export function Navbar({
@@ -24,10 +24,16 @@ export function Navbar({
   navigate,
   user,
   isAdmin,
+  isSuperAdmin,
   onOpenAuth,
   onSignOut,
 }: NavbarProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const navItems = [
+    ...BASE_navItems,
+    ...(isAdmin ? [{ label: 'Admin', path: '/admin' }] : []),
+    ...(isSuperAdmin ? [{ label: 'SuperAdmin', path: '/superadmin' }] : []),
+  ];
 
   const isActive = (path: string) => {
     if (path === '/') return currentPath === '/';
@@ -54,7 +60,7 @@ export function Navbar({
           aria-label="Primary navigation"
           className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600"
         >
-          {NAV_ITEMS.map((item) => {
+          {navItems.map((item) => {
             const active = isActive(item.path);
             return (
               <a
@@ -84,7 +90,7 @@ export function Navbar({
               onClick={() => navigate('/profile')}
               className="hidden sm:inline-flex items-center px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-md hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-700"
             >
-              {isAdmin ? 'Admin Account' : `${user.tier} Plan`}
+              {isSuperAdmin ? 'SuperAdmin' : isAdmin ? 'Admin Account' : `${user.tier} Plan`}
             </button>
           ) : (
             <button
@@ -110,7 +116,7 @@ export function Navbar({
       {/* Mobile Drawer */}
       {mobileOpen && (
         <div className="md:hidden bg-white border-b border-slate-200 px-4 py-4 space-y-2">
-          {NAV_ITEMS.map((item) => (
+          {navItems.map((item) => (
             <a
               key={item.path}
               href={item.path}

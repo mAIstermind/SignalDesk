@@ -1,7 +1,7 @@
 import { KeyRound, LogOut, Package, Plus, Save, Upload, X } from 'lucide-react';
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import { BidVaultPanel, SavedVaultPanel } from '../components/VaultPanels';
-import { checkoutPlan, purchaseLeadPack, updateProfile } from '../lib/api';
+import { checkoutPlan, openBillingPortal, purchaseLeadPack, updateProfile } from '../lib/api';
 import { optimizeImageToWebp } from '../lib/image';
 import { SUGGESTED_VOCATIONS, type ServiceTag, type UserProfile, type UserTier } from '../lib/types';
 
@@ -33,6 +33,7 @@ export function ProfilePage({
   const [saving, setSaving] = useState(false);
   const [switchingTier, setSwitchingTier] = useState<UserTier | null>(null);
   const [buyingPack, setBuyingPack] = useState(false);
+  const [openingPortal, setOpeningPortal] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [activeTab, setActiveTab] = useState<'profile' | 'bid-vault' | 'saved-vault'>('profile');
@@ -154,6 +155,24 @@ export function ProfilePage({
       setError(err instanceof Error ? err.message : 'Unable to switch plan.');
     } finally {
       setSwitchingTier(null);
+    }
+  }
+
+  async function handleOpenBillingPortal() {
+    setOpeningPortal(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await openBillingPortal();
+      if (res.portalUrl) {
+        window.location.href = res.portalUrl;
+        return;
+      }
+      setError('Stripe did not return a billing portal URL.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to open billing portal.');
+    } finally {
+      setOpeningPortal(false);
     }
   }
 
@@ -553,6 +572,20 @@ export function ProfilePage({
               </div>
             );
           })}
+        </div>
+
+        <div className="pt-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <p className="text-xs text-slate-600">
+            Billing, invoices, and payment methods are managed in Stripe for your account only.
+          </p>
+          <button
+            type="button"
+            disabled={openingPortal}
+            onClick={handleOpenBillingPortal}
+            className="px-4 py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-60"
+          >
+            {openingPortal ? 'Opening Stripe...' : 'Manage Billing (Stripe Portal)'}
+          </button>
         </div>
 
         {/* Read-Only Agency BYOK Status (zero browser key input) */}

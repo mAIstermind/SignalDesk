@@ -29,6 +29,7 @@ export function BidVaultPanel({ user, onUserUpdated, onNotice, onError }: PanelP
   const [saving, setSaving] = useState(false);
   const [purging, setPurging] = useState(false);
   const [confirmPurge, setConfirmPurge] = useState(false);
+  const vaultEnabled = user.feature_bid_vault !== false;
 
   useEffect(() => {
     setVault(user.bid_vault || emptyBidVault());
@@ -104,7 +105,15 @@ export function BidVaultPanel({ user, onUserUpdated, onNotice, onError }: PanelP
         </div>
       </div>
 
-      <form onSubmit={handleSave} className="bg-white border border-slate-200 rounded-lg p-6 sm:p-8 space-y-6">
+      {!vaultEnabled && (
+        <div className="p-4 bg-slate-100 border border-slate-300 rounded-lg text-xs text-slate-700">
+          Bid Vault is disabled for this account by the platform administrator. You can still clear
+          previously stored optional vault data below.
+        </div>
+      )}
+
+      <form onSubmit={handleSave} className="bg-white border border-slate-200 rounded-lg p-6 sm:p-8">
+        <fieldset disabled={!vaultEnabled} className="space-y-6">
         <div>
           <h2 className="font-display text-lg font-semibold text-slate-950">Optional Bid Vault</h2>
           <p className="mt-1 text-xs text-slate-600">
@@ -266,6 +275,7 @@ export function BidVaultPanel({ user, onUserUpdated, onNotice, onError }: PanelP
           <Save className="w-4 h-4" />
           {saving ? 'Saving...' : 'Save Vault'}
         </button>
+        </fieldset>
       </form>
 
       <section className="bg-white border border-red-200 rounded-lg p-6">

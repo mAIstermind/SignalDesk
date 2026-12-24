@@ -7,3 +7,4 @@ coverage/
 .env*
 !.env.example
 .signaldesk-data.json
+.signaldesk-smoke-data.json

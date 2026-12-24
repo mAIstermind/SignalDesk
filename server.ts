@@ -15,8 +15,11 @@ import {
   verifyOtpCode,
 } from './server/auth';
 import { analyzeRawLead, generateDualModeProposal } from './server/gemini';
+import { isSuperAdminUser } from './server/roles';
 import {
   computeLeadFingerprint,
+  getAccountDetailForSuperAdmin,
+  listAccountsForSuperAdmin,
   countSavedLeadsForUser,
   createDailyReport,
   createLead,
@@ -45,8 +48,10 @@ import {
   sanitizeLeadForViewer,
   SavedLeadCapError,
   updateLead,
+  updateAccountForSuperAdmin,
   updateProposalContent,
   updateUser,
+  type SuperAdminAccountPatch,
   upsertUserByEmail,
 } from './server/teable';
 import {
@@ -210,6 +215,18 @@ function quotaForTier(tier: UserTier): number {
   return tier === 'Agency' ? 999 : tier === 'Solo' ? 20 : 1;
 }
 
+/** Stripe renewals keep the SuperAdmin's custom cap when the override flag is set. */
+function billingSavedLeadsLimit(
+  tier: UserTier,
+  currentLimit: number,
+  overrideFlag: boolean
+): number {
+  if (overrideFlag && Number.isFinite(currentLimit) && currentLimit >= 1) {
+    return Math.floor(currentLimit);
+  }
+  return savedLeadsLimitForTier(tier);
+}
+
 async function resolveStripeUser(
   obj: Record<string, unknown>
 ): Promise<Awaited<ReturnType<typeof getBillingUserState>>> {
@@ -258,7 +275,11 @@ async function handleStripeWebhookEvent(event: StripeWebhookEvent): Promise<void
     await updateUser(fresh.id, {
       tier: 'Free',
       proposals_remaining: quotaForTier('Free'),
-      saved_leads_limit: savedLeadsLimitForTier('Free'),
+      saved_leads_limit: billingSavedLeadsLimit(
+        'Free',
+        fresh.saved_leads_limit,
+        fresh.saved_leads_limit_override
+      ),
       plan_tier: '',
       last_quota_reset_event: nextEventLog,
     });
@@ -269,7 +290,11 @@ async function handleStripeWebhookEvent(event: StripeWebhookEvent): Promise<void
     const currentTier: UserTier = fresh.tier;
     await updateUser(fresh.id, {
       proposals_remaining: quotaForTier(currentTier),
-      saved_leads_limit: savedLeadsLimitForTier(currentTier),
+      saved_leads_limit: billingSavedLeadsLimit(
+        currentTier,
+        fresh.saved_leads_limit,
+        fresh.saved_leads_limit_override
+      ),
       solo_pdf_used_month: currentTier === 'Solo' ? 0 : fresh.solo_pdf_used_month,
       quota_period_ym: currentTier === 'Solo' ? yearMonth : fresh.quota_period_ym,
       last_quota_reset_event: nextEventLog,
@@ -286,7 +311,11 @@ async function handleStripeWebhookEvent(event: StripeWebhookEvent): Promise<void
         lead_pack_lots_purchased: (fresh.lead_pack_lots_purchased || 0) + 1,
         tier: fresh.tier === 'Free' ? 'Solo' : fresh.tier,
         proposals_remaining: fresh.tier === 'Free' ? Math.max(20, fresh.proposals_remaining) : fresh.proposals_remaining,
-        saved_leads_limit: savedLeadsLimitForTier(fresh.tier === 'Free' ? 'Solo' : fresh.tier),
+        saved_leads_limit: billingSavedLeadsLimit(
+          fresh.tier === 'Free' ? 'Solo' : fresh.tier,
+          fresh.saved_leads_limit,
+          fresh.saved_leads_limit_override
+        ),
         plan_tier: fresh.tier === 'Free' ? 'Solo' : fresh.plan_tier || fresh.tier,
         solo_pdf_used_month: fresh.tier === 'Free' ? 0 : fresh.solo_pdf_used_month,
         quota_period_ym: fresh.tier === 'Free' ? yearMonth : fresh.quota_period_ym,
@@ -302,7 +331,11 @@ async function handleStripeWebhookEvent(event: StripeWebhookEvent): Promise<void
     await updateUser(fresh.id, {
       tier: targetTier,
       proposals_remaining: quotaForTier(targetTier),
-      saved_leads_limit: savedLeadsLimitForTier(targetTier),
+      saved_leads_limit: billingSavedLeadsLimit(
+        targetTier,
+        fresh.saved_leads_limit,
+        fresh.saved_leads_limit_override
+      ),
       plan_tier: targetTier === 'Solo' || targetTier === 'Agency' ? targetTier : '',
       solo_pdf_used_month: targetTier === 'Solo' ? 0 : fresh.solo_pdf_used_month,
       quota_period_ym: targetTier === 'Solo' ? yearMonth : fresh.quota_period_ym,
@@ -339,6 +372,7 @@ app.get('/api/auth/me', async (req, res) => {
     res.json({
       user: auth.user,
       isAdmin: auth.isAdmin,
+      isSuperAdmin: Boolean(auth.user && isSuperAdminUser(auth.user)),
       storage: isTeableConnected() ? 'teable' : 'local_store',
     });
   } catch (err) {
@@ -383,6 +417,7 @@ app.post('/api/auth/verify-otp', async (req, res) => {
       user: result.user,
       token: result.token,
       isAdmin: Boolean(result.user?.is_admin),
+      isSuperAdmin: Boolean(result.user && isSuperAdminUser(result.user)),
     });
   } catch (err) {
     const { status, message } = getErrorStatusAndMessage(err);
@@ -719,6 +754,15 @@ app.post('/api/proposals/generate', async (req, res) => {
         : req.body?.mode === 'Email Pitch'
           ? 'Email Pitch'
           : 'PDF Proposal';
+    if (mode === 'PDF Proposal' && auth.user.feature_pdf_exports === false) {
+      res.status(403).json({ error: 'PDF exports are disabled for this account.' });
+      return;
+    }
+    if (mode === 'Outreach Script' && auth.user.feature_outreach_scripts === false) {
+      res.status(403).json({ error: 'Outreach scripts are disabled for this account.' });
+      return;
+    }
+
     const rawIdempotencyKey =
       typeof req.body?.idempotency_key === 'string'
         ? req.body.idempotency_key.trim().slice(0, 100)
@@ -847,7 +891,7 @@ app.post('/api/proposals/generate', async (req, res) => {
       auth.user,
       mode,
       agencyByokKey,
-      vault?.auto_populate_proposals ? vault : null
+      auth.user.feature_bid_vault !== false && vault?.auto_populate_proposals ? vault : null
     );
 
     const saved = await createProposal({
@@ -986,6 +1030,11 @@ app.patch('/api/profile', async (req, res) => {
       typeof b.min_budget === 'number' && Number.isFinite(b.min_budget) && b.min_budget >= 0
         ? Math.round(b.min_budget)
         : auth.user.min_budget;
+
+    if (b.bid_vault !== undefined && auth.user.feature_bid_vault === false) {
+      res.status(403).json({ error: 'Bid Vault is disabled for this account.' });
+      return;
+    }
 
     const bidVault = parseBidVaultInput(b.bid_vault, auth.user.bid_vault || emptyBidVault());
     if (bidVault.avatar_webp_url && !isSafeBidVaultAvatarUrl(bidVault.avatar_webp_url)) {
@@ -1279,7 +1328,11 @@ app.post('/api/billing/checkout', async (req, res) => {
       proposals_remaining: proposalsRemaining,
       solo_pdf_used_month: targetTier === 'Solo' ? 0 : undefined,
       quota_period_ym: targetTier === 'Solo' ? yearMonth : undefined,
-      saved_leads_limit: savedLeadsLimitForTier(targetTier),
+      saved_leads_limit: billingSavedLeadsLimit(
+        targetTier,
+        auth.user.saved_leads_limit,
+        auth.user.saved_leads_limit_override
+      ),
     });
     res.json({
       user: updated ? { ...updated, is_admin: auth.isAdmin } : null,
@@ -1353,7 +1406,11 @@ app.post('/api/billing/lead-pack', async (req, res) => {
           : auth.user.proposals_remaining,
       solo_pdf_used_month: auth.user.tier === 'Free' ? 0 : undefined,
       quota_period_ym: auth.user.tier === 'Free' ? yearMonth : undefined,
-      saved_leads_limit: savedLeadsLimitForTier(nextTier),
+      saved_leads_limit: billingSavedLeadsLimit(
+        nextTier,
+        auth.user.saved_leads_limit,
+        auth.user.saved_leads_limit_override
+      ),
     });
 
     res.json({
@@ -1362,6 +1419,172 @@ app.post('/api/billing/lead-pack', async (req, res) => {
       user: updated ? { ...updated, is_admin: auth.isAdmin } : null,
       previewMode: true,
     });
+  } catch (err) {
+    const { status, message } = getErrorStatusAndMessage(err);
+    res.status(status).json({ error: message });
+  }
+});
+
+/** Self-service Stripe Customer Portal link for the authenticated account only. */
+app.post('/api/billing/portal', async (req, res) => {
+  try {
+    const auth = await resolveAuthContext(req);
+    if (!auth.user) {
+      res.status(401).json({ error: 'Sign in to manage billing.' });
+      return;
+    }
+    const stripeKey = process.env.STRIPE_SECRET_KEY?.trim();
+    const customerId = auth.user.stripe_customer_id?.trim();
+    if (!stripeKey || !customerId) {
+      res.status(400).json({
+        error: 'No Stripe customer is linked to this account yet. Checkout first to enable the billing portal.',
+      });
+      return;
+    }
+    const appUrl = (process.env.APP_URL?.trim() || `${req.protocol}://${req.get('host')}`).replace(
+      /\/$/,
+      ''
+    );
+    const params = new URLSearchParams({
+      customer: customerId,
+      return_url: `${appUrl}/profile`,
+    });
+    const stripeRes = await fetch('https://api.stripe.com/v1/billing_portal/sessions', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${stripeKey}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: params.toString(),
+    });
+    if (!stripeRes.ok) {
+      const text = await stripeRes.text().catch(() => '');
+      res.status(502).json({ error: `Stripe portal error: ${text.slice(0, 180)}` });
+      return;
+    }
+    const session = (await stripeRes.json()) as { url?: string };
+    res.json({ portalUrl: session.url || null });
+  } catch (err) {
+    const { status, message } = getErrorStatusAndMessage(err);
+    res.status(status).json({ error: message });
+  }
+});
+
+// ============================================================================
+// SUPERADMIN (verified session + SUPERADMIN_EMAILS allowlist only)
+// ============================================================================
+
+async function requireSuperAdmin(req: ApiRequest): Promise<
+  | { ok: true; email: string }
+  | { ok: false; status: 401 | 403; message: string }
+> {
+  const auth = await resolveAuthContext(req);
+  if (!auth.user || !auth.session) {
+    return { ok: false, status: 401, message: 'Sign in with a SuperAdmin account.' };
+  }
+  if (!isSuperAdminUser(auth.user)) {
+    return { ok: false, status: 403, message: 'SuperAdmin access required.' };
+  }
+  return { ok: true, email: auth.user.email };
+}
+
+app.get('/api/superadmin/accounts', async (req, res) => {
+  try {
+    const gate = await requireSuperAdmin(req);
+    if (!gate.ok) {
+      res.status(gate.status).json({ error: gate.message });
+      return;
+    }
+    const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 120) : '';
+    const page = parsePositiveInt(req.query.page, 1, 1, 100000);
+    const limit = parsePositiveInt(req.query.limit, 25, 1, 100);
+    const result = await listAccountsForSuperAdmin({ q, page, limit });
+    res.json(result);
+  } catch (err) {
+    const { status, message } = getErrorStatusAndMessage(err);
+    res.status(status).json({ error: message });
+  }
+});
+
+app.get('/api/superadmin/accounts/:id', async (req, res) => {
+  try {
+    const gate = await requireSuperAdmin(req);
+    if (!gate.ok) {
+      res.status(gate.status).json({ error: gate.message });
+      return;
+    }
+    const account = await getAccountDetailForSuperAdmin(req.params.id);
+    if (!account) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    res.json({ account });
+  } catch (err) {
+    const { status, message } = getErrorStatusAndMessage(err);
+    res.status(status).json({ error: message });
+  }
+});
+
+app.patch('/api/superadmin/accounts/:id', async (req, res) => {
+  try {
+    const gate = await requireSuperAdmin(req);
+    if (!gate.ok) {
+      res.status(gate.status).json({ error: gate.message });
+      return;
+    }
+    const b = req.body || {};
+    const patch: SuperAdminAccountPatch = {};
+
+    if (b.saved_leads_limit !== undefined) {
+      const value = Number(b.saved_leads_limit);
+      if (!Number.isInteger(value) || value < 1 || value > 1_000_000) {
+        res.status(400).json({ error: 'saved_leads_limit must be an integer between 1 and 1,000,000.' });
+        return;
+      }
+      patch.saved_leads_limit = value;
+    }
+    if (b.saved_leads_limit_override !== undefined) {
+      if (typeof b.saved_leads_limit_override !== 'boolean') {
+        res.status(400).json({ error: 'saved_leads_limit_override must be a boolean.' });
+        return;
+      }
+      patch.saved_leads_limit_override = b.saved_leads_limit_override;
+    }
+    for (const key of ['feature_bid_vault', 'feature_pdf_exports', 'feature_outreach_scripts'] as const) {
+      if (b[key] !== undefined) {
+        if (typeof b[key] !== 'boolean') {
+          res.status(400).json({ error: `${key} must be a boolean.` });
+          return;
+        }
+        patch[key] = b[key];
+      }
+    }
+    if (b.lead_pack_credits_delta !== undefined) {
+      const delta = Number(b.lead_pack_credits_delta);
+      if (!Number.isInteger(delta) || delta < -10000 || delta > 10000) {
+        res.status(400).json({ error: 'lead_pack_credits_delta must be an integer between -10000 and 10000.' });
+        return;
+      }
+      patch.lead_pack_credits_delta = delta;
+    }
+    if (b.pricing_notes_override !== undefined) {
+      if (typeof b.pricing_notes_override !== 'string') {
+        res.status(400).json({ error: 'pricing_notes_override must be a string.' });
+        return;
+      }
+      patch.pricing_notes_override = b.pricing_notes_override.slice(0, 1000);
+    }
+    if (Object.keys(patch).length === 0) {
+      res.status(400).json({ error: 'No valid changes supplied.' });
+      return;
+    }
+
+    const account = await updateAccountForSuperAdmin(req.params.id, patch, gate.email);
+    if (!account) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    res.json({ account });
   } catch (err) {
     const { status, message } = getErrorStatusAndMessage(err);
     res.status(status).json({ error: message });

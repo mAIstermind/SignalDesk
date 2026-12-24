@@ -66,5 +66,6 @@ See `.env.example` for a copy-paste template. Never commit real values.
 | `VAPID_PUBLIC_KEY` | Web Push public key |
 | `VAPID_PRIVATE_KEY` | Web Push private key (server-only) |
 | `CRON_SECRET` | Protects `/api/cron/*` and `/api/ingest` |
-| `ADMIN_PASSCODE` | Admin bootstrap/login passcode |
+| `ADMIN_PASSCODE` | Passcode-only `/admin` lead moderation |
+| `SUPERADMIN_EMAILS` | Comma-separated verified emails for `/superadmin` platform-owner routes; distinct from passcode admin |
 | `DISABLE_HMR` | Local dev only (set `true` to disable Vite HMR) |

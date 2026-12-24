@@ -374,7 +374,7 @@ export function LeadDetailPage({
             <div className="mt-5 space-y-3">
               <button
                 type="button"
-                disabled={locked || generatingMode !== null}
+                disabled={locked || generatingMode !== null || user?.feature_pdf_exports === false}
                 onClick={() => handleGenerate('PDF Proposal')}
                 className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 text-sm font-semibold text-white bg-blue-700 rounded-md hover:bg-blue-800 disabled:opacity-50 transition-colors"
               >
@@ -398,7 +398,7 @@ export function LeadDetailPage({
 
               <button
                 type="button"
-                disabled={locked || generatingMode !== null}
+                disabled={locked || generatingMode !== null || user?.feature_outreach_scripts === false}
                 onClick={() => handleGenerate('Outreach Script')}
                 className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 text-sm font-semibold text-slate-900 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50 transition-colors"
               >

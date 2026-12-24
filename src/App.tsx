@@ -15,12 +15,14 @@ import { LegalAndGuidePage } from './pages/LegalAndGuidePage';
 import { MarketplacePage } from './pages/MarketplacePage';
 import { ProfilePage } from './pages/ProfilePage';
 import { ProposalsListPage } from './pages/ProposalsListPage';
+import { SuperAdminPage } from './pages/SuperAdminPage';
 import { ProposalWorkspacePage } from './pages/ProposalWorkspacePage';
 
 export default function App() {
   const [path, setPath] = useState<string>(() => window.location.pathname || '/');
   const [user, setUser] = useState<UserProfile | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
+  const [isSuperAdmin, setIsSuperAdmin] = useState(false);
   const [leads, setLeads] = useState<Lead[]>([]);
   const [leadsLoading, setLeadsLoading] = useState(true);
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -75,6 +77,7 @@ export default function App() {
       .then((res) => {
         setUser(res.user);
         setIsAdmin(res.isAdmin);
+        setIsSuperAdmin(Boolean(res.isSuperAdmin || res.user?.is_super_admin));
       })
       .catch(() => {});
   }, []);
@@ -86,12 +89,14 @@ export default function App() {
   function handleAuthenticated(authenticatedUser: UserProfile, adminFlag: boolean) {
     setUser(authenticatedUser);
     setIsAdmin(adminFlag);
+    setIsSuperAdmin(Boolean(authenticatedUser.is_super_admin));
   }
 
   function handleSignOut() {
     setAuthToken(null);
     setUser(null);
     setIsAdmin(false);
+    setIsSuperAdmin(false);
     navigate('/');
   }
 
@@ -212,6 +217,15 @@ export default function App() {
       );
     }
 
+    if (path === '/superadmin') {
+      return (
+        <SuperAdminPage
+          isSuperAdmin={isSuperAdmin}
+          onOpenAuth={() => setAuthModalOpen(true)}
+        />
+      );
+    }
+
     if (path === '/admin') {
       return (
         <AdminPage
@@ -279,6 +293,7 @@ export default function App() {
         navigate={navigate}
         user={user}
         isAdmin={isAdmin}
+        isSuperAdmin={isSuperAdmin}
         onOpenAuth={() => setAuthModalOpen(true)}
         onSignOut={handleSignOut}
       />

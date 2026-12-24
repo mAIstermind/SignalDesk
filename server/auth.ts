@@ -7,6 +7,7 @@ import {
   upsertUserByEmail,
 } from './teable';
 import type { UserProfile } from '../src/lib/types';
+import { isSuperAdminEmail } from './roles';
 
 // Ephemeral in-memory fallback if SESSION_SECRET is unset (never hardcoded, never written to disk)
 const SIGNING_SECRET =
@@ -100,7 +101,7 @@ export async function resolveAuthContext(req: ApiRequest): Promise<{
     session.isAdmin || (Boolean(adminEmail) && user.email.toLowerCase() === adminEmail);
   return {
     session,
-    user: { ...user, is_admin: isAdmin },
+    user: { ...user, is_admin: isAdmin, is_super_admin: isSuperAdminEmail(user.email) },
     isAdmin,
   };
 }
@@ -258,7 +259,7 @@ export async function verifyOtpCode(
 
   return {
     ok: true,
-    user: { ...user, is_admin: isAdmin },
+    user: { ...user, is_admin: isAdmin, is_super_admin: isSuperAdminEmail(user.email) },
     token,
   };
 }

@@ -40,7 +40,7 @@ This checks the serverless router without credentials:
 npm run smoke
 ```
 
-Expected: six `PASS` lines (health 200, unauth 401/401, cron 401, bad webhook 400, valid webhook 200).
+Expected: 13 `PASS` lines (health 200; unauth 401/401; cron 401; billing portal unauth 401; SuperAdmin unauth 401; webhook bad signature 400 / valid HMAC 200; subscriber SuperAdmin 403/403; owner SuperAdmin 200; cap override + audit assertions 200; feature flag PDF 403).
 
 ---
 
@@ -204,4 +204,30 @@ stripe trigger customer.subscription.deleted
 | Teable state unchanged | `TEABLE_*` vars missing/wrong, or wrong table ids; check Vercel function logs |
 | Save returns 409 | Vault cap reached (200 Solo / 20,000 Agency); delete an older item first |
 
-All checks are read-only except the explicit test writes in sections 4–6, which use harmless test values.
+## 8. Two-tier admin + webhook-safe cap override
+
+Set `SUPERADMIN_EMAILS` in Vercel (comma-separated verified owner emails), then redeploy. Passcode-only `/admin` moderation remains separate. Ensure the Teable `Users` table has these snake_case columns: `saved_leads_limit_override` (checkbox), `feature_bid_vault`, `feature_pdf_exports`, `feature_outreach_scripts` (checkboxes, default checked for existing users), `pricing_notes_override` (long text), and `admin_audit_json` (long text).
+
+With a subscriber session (`$SESSION` from section 3), both calls must return `403`:
+
+```powershell
+curl.exe -s -o NUL -w "superadmin-list-subscriber:%{http_code}`n" "$APP/api/superadmin/accounts" -H "Authorization: Bearer $SESSION"
+curl.exe -s -o NUL -w "superadmin-patch-subscriber:%{http_code}`n" -X PATCH "$APP/api/superadmin/accounts/$USER_ID" -H "Authorization: Bearer $SESSION" -H "Content-Type: application/json" -d '{"saved_leads_limit":50}'
+```
+
+Anonymous requests return `401`. Sign in with a `SUPERADMIN_EMAILS` address and copy its token into `$SUPER_TOKEN`, then list accounts and apply a locked cap override:
+
+```powershell
+curl.exe -s "$APP/api/superadmin/accounts?q=smoke" -H "Authorization: Bearer $SUPER_TOKEN"
+curl.exe -s -X PATCH "$APP/api/superadmin/accounts/$USER_ID" -H "Authorization: Bearer $SUPER_TOKEN" -H "Content-Type: application/json" -d '{"saved_leads_limit":50,"saved_leads_limit_override":true,"lead_pack_credits_delta":10,"feature_pdf_exports":true}'
+```
+
+Confirm the response shows `saved_leads_limit_override: true`, `audit_log` contains `lead_pack_credit_adjust`, and `pricing_notes_override` is only an internal note (never a Stripe price change). Now replay `$300` pack event from section 6: `lead_pack_credits` increases by 10 once, and `saved_leads_limit` stays `50` through `checkout.session.completed`, `invoice.payment_succeeded`, and `customer.subscription.deleted`.
+
+Account-scoped billing portal check (subscriber token):
+
+```powershell
+curl.exe -s -X POST "$APP/api/billing/portal" -H "Authorization: Bearer $SESSION"
+```
+
+All checks are read-only except the explicit test writes in sections 4–6 and 8, which use harmless test values.

@@ -231,3 +231,12 @@ curl.exe -s -X POST "$APP/api/billing/portal" -H "Authorization: Bearer $SESSION
 ```
 
 All checks are read-only except the explicit test writes in sections 4–6 and 8, which use harmless test values.
+
+## 9. Tester Feedback (send to maistermind@gmail.com)
+
+Copy these 4 lines, replace the placeholders, attach screenshots if available, and email to `maistermind@gmail.com`:
+
+1. Action & screen: `[e.g., $300 10-lead pack checkout / saved-lead cap+delete / Bid Vault purge / /superadmin]` — I tried to: `___`
+2. Expected vs. actual: Expected `___`; got `___`; blocked me? `Yes / No`
+3. Screenshot or error code/status: `[attached? Yes / No]` HTTP `401/403/409/400/other: ___`; message `___`
+4. Account/browser context: test email `___`; browser `___`; PWA installed? `Yes / No`; time `___ UTC / ___ CST (approx.)`
